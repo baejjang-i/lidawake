@@ -1,4 +1,5 @@
 import Cocoa
+import IOKit
 
 func run(_ path: String, _ args: [String]) -> (ok: Bool, out: String) {
     let p = Process()
@@ -13,8 +14,16 @@ func run(_ path: String, _ args: [String]) -> (ok: Bool, out: String) {
     return (p.terminationStatus == 0, String(decoding: data, as: UTF8.self))
 }
 
-// 정책서 §2: 앱 변수가 아니라 pmset 값이 진실의 원천
+// 절전모드 방지 여부. 정책서 §2: 앱 변수가 아니라 시스템 값이 진실의 원천
+// pmset이 보여주는 것과 같은 커널 값(IOPMrootDomain의 SleepDisabled)을 프로그램 실행 없이 직접 읽음
+enum Power {
+    static let root = IOServiceGetMatchingService(0, IOServiceMatching("IOPMrootDomain"))
+}
 func sleepDisabled() -> Bool {
+    let v = IORegistryEntryCreateCFProperty(Power.root, "SleepDisabled" as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue()
+    return v as? Bool ?? pmsetSleepDisabled()  // 이 값을 공개하지 않는 macOS 버전이면 pmset 출력으로 확인
+}
+func pmsetSleepDisabled() -> Bool {
     run("/usr/bin/pmset", ["-g"]).out
         .split(separator: "\n")
         .contains { $0.contains("SleepDisabled") && $0.split(whereSeparator: \.isWhitespace).last == "1" }
@@ -70,6 +79,9 @@ final class App: NSObject, NSApplicationDelegate {
         item.button?.action = #selector(clicked)
         item.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
         show()
+        #if LAUNCHRELIEF
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { malloc_zone_pressure_relief(nil, 0) }
+        #endif
     }
 
     // 정책서 §3: 종료 시 잠자기 방지 해제 (이미 0이어도 무해하므로 상태 조회 없이 바로 실행)
@@ -173,6 +185,14 @@ final class App: NSObject, NSApplicationDelegate {
 
 #if SELFTEST
 // CI 전용(배포본에는 포함 안 됨): 실제 pmset 값과 화면 꺼짐 방지 등록 여부로 기능 조합을 검사
+func footprintKB() -> UInt64 {
+    var r = rusage_info_v2()
+    withUnsafeMutablePointer(to: &r) {
+        $0.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) { _ = proc_pid_rusage(getpid(), RUSAGE_INFO_V2, $0) }
+    }
+    return r.ri_phys_footprint / 1024
+}
+
 @MainActor
 func selfTest(_ a: App) {
     func check(_ name: String, sleep: Bool, display: Bool) {
@@ -180,10 +200,12 @@ func selfTest(_ a: App) {
             .contains { $0.contains("pid \(getpid())(") && $0.contains("DisplaySleep") }
         print("[\(name)]\n" + a.makeMenu().items.map { "  \($0.state == .on ? "✓ " : "")\($0.title)" }.joined(separator: "\n"))
         precondition(sleepDisabled() == sleep, "\(name): sleep")
+        precondition(pmsetSleepDisabled() == sleep, "\(name): pmset 출력과 다름")
         precondition(held == display, "\(name): display")
     }
     func choose(_ key: String) { a.choose(a.makeMenu().items.first { $0.representedObject as? String == key }!) }
     a.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
+    print("footprint 시작 \(footprintKB()) KB")
     check("처음", sleep: false, display: false)
     precondition(a.toggle()); check("둘 다 켬", sleep: true, display: true)
     choose(displayKey); check("작동 중 화면 해제", sleep: true, display: false)
@@ -193,6 +215,9 @@ func selfTest(_ a: App) {
     precondition(a.toggle()); check("화면만 켬", sleep: false, display: true)
     choose(displayKey); check("모두 해제", sleep: false, display: false)
     precondition(!a.toggle()); check("고른 기능 없음", sleep: false, display: false)
+    print("footprint 9개 상황 후 \(footprintKB()) KB")
+    malloc_zone_pressure_relief(nil, 0)
+    print("footprint 힙 반환 후 \(footprintKB()) KB")
     print("SELFTEST OK")
 }
 #endif
