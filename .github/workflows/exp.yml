@@ -1,0 +1,20 @@
+# 메모리 실험 전용 (perf-exp 브랜치에서만 실행, 릴리스 없음)
+name: exp
+on:
+  push:
+    branches: [perf-exp]
+jobs:
+  exp:
+    runs-on: macos-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - run: sh exp/run.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: shots
+          path: /tmp/shots
+          if-no-files-found: ignore
