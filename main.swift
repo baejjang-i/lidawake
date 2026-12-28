@@ -64,6 +64,7 @@ func menuIcon(_ name: String, _ label: String) -> NSImage {
 
 // 우클릭 메뉴에서 고르는 기능 (UserDefaults 키)
 let sleepKey = "preventSleep", displayKey = "preventDisplaySleep"
+let resumeArg = "resume-display"  // 다시 실행할 때 화면 잠금 방지를 이어서 켜라는 표시
 
 @MainActor
 final class App: NSObject, NSApplicationDelegate {
@@ -78,6 +79,7 @@ final class App: NSObject, NSApplicationDelegate {
         item.button?.target = self
         item.button?.action = #selector(clicked)
         item.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
+        if CommandLine.arguments.contains(resumeArg) { displayHold = holdDisplay() }
         show()
     }
 
@@ -90,7 +92,6 @@ final class App: NSObject, NSApplicationDelegate {
         let e = NSApp.currentEvent
         let right = e?.type == .rightMouseUp || e?.modifierFlags.contains(.control) == true
         if right || !toggle() { openMenu() }  // 고른 기능이 없으면 켤 것이 없으므로 메뉴를 보여줌
-        malloc_zone_pressure_relief(nil, 0)  // 클릭 처리(메뉴·경고창·프로세스)로 늘어난 힙을 즉시 반환
     }
 
     // 하나라도 작동 중이면 모두 끄고, 아니면 고른 기능을 켬. 고른 기능이 없으면 false
@@ -111,9 +112,13 @@ final class App: NSObject, NSApplicationDelegate {
             ProcessInfo.processInfo.endActivity(hold)
             displayHold = nil
         } else if display, ok, displayHold == nil {
-            displayHold = ProcessInfo.processInfo.beginActivity(options: .idleDisplaySleepDisabled, reason: "LidAwake")
+            displayHold = holdDisplay()
         }
         show()
+    }
+
+    func holdDisplay() -> NSObjectProtocol {
+        ProcessInfo.processInfo.beginActivity(options: .idleDisplaySleepDisabled, reason: "LidAwake")
     }
 
     func changeSleep(_ on: Bool) -> Bool {
@@ -141,6 +146,17 @@ final class App: NSObject, NSApplicationDelegate {
         item.menu = makeMenu()
         item.button?.performClick(nil)
         item.menu = nil
+        // 메뉴를 한 번 열면 macOS가 메뉴 표시용 메모리 약 6MB를 잡고 돌려주지 않음(실측 9.5MB → 15.4MB)
+        // → 메뉴가 닫히면 자신을 다시 실행해 대기 수준으로 복귀. 절전 방지는 시스템 값이라 그대로 유지됨
+        // perform(afterDelay:)는 기본 런루프 모드에서만 실행되므로 메뉴·경고창이 떠 있는 동안에는 미뤄짐
+        NSObject.cancelPreviousPerformRequests(withTarget: self, selector: #selector(relaunch), object: nil)
+        perform(#selector(relaunch), with: nil, afterDelay: 0.5)
+    }
+
+    @objc func relaunch() {
+        guard let path = Bundle.main.executablePath else { return }
+        let argv = ([path] + (displayHold != nil ? [resumeArg] : [])).map { strdup($0) } + [nil]
+        execv(path, argv)
     }
 
     func makeMenu() -> NSMenu {
@@ -206,7 +222,7 @@ func selfTest(_ a: App) {
     print("footprint 시작 \(footprintKB()) KB")
     _ = setSleepDisabled(false); print("footprint 프로그램 실행 1회 후 \(footprintKB()) KB")
     _ = a.makeMenu(); print("footprint 메뉴 생성 1회 후 \(footprintKB()) KB")
-    for round in 1...3 {
+    for round in 1...8 {
         a.prefs.set(true, forKey: sleepKey); a.prefs.set(true, forKey: displayKey)
         check("처음", sleep: false, display: false)
         precondition(a.toggle()); check("둘 다 켬", sleep: true, display: true)

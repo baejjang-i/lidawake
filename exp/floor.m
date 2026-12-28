@@ -20,6 +20,16 @@ int main(void) {
 #else
         item.button.title = @"L";
 #endif
+#if defined(MENU)
+        NSMenu *m = [NSMenu new];
+#if MENU == 2
+        for (NSString *t in @[@"● 작동 중", @"절전모드 방지: 적용 중", @"화면 잠금 방지: 적용 중", @"아이콘을 클릭하면 켜고 끌 기능",
+                              @"절전모드 방지 (덮개를 닫아도 유지)", @"화면 잠금 방지 (덮개를 연 동안)"])
+            [m addItemWithTitle:t action:nil keyEquivalent:@""];
+#endif
+        [m addItemWithTitle:@"Quit" action:@selector(terminate:) keyEquivalent:@"q"];
+        item.menu = m;
+#endif
         [app run];
     }
     return 0;
