@@ -2,7 +2,7 @@
 # 실험 4: 메뉴를 열 때 드는 메모리의 하한선 + 메뉴를 닫은 뒤 자기 재실행으로 복귀하는지 (실제 클릭)
 set -e
 sw_vers | sed -n 2p
-sh build.sh >/dev/null 2>&1
+sh build.sh > /tmp/build.log 2>&1 || { grep -B2 -A6 -E 'error' /tmp/build.log | cut -c1-300; exit 1; }
 clang -O2 exp/fp.c -o /tmp/fp
 mkdir -p /tmp/shots
 swiftc -Osize -Xlinker -dead_strip main.swift -o /tmp/new &

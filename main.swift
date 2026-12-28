@@ -155,7 +155,9 @@ final class App: NSObject, NSApplicationDelegate {
 
     @objc func relaunch() {
         guard let path = Bundle.main.executablePath else { return }
-        let argv = ([path] + (displayHold != nil ? [resumeArg] : [])).map { strdup($0) } + [nil]
+        var argv: [UnsafeMutablePointer<CChar>?] = [strdup(path)]
+        if displayHold != nil { argv.append(strdup(resumeArg)) }
+        argv.append(nil)
         execv(path, argv)
     }
 
