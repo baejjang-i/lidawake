@@ -14,6 +14,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: sh build.sh dmg
+      - name: self test (기능 조합별 실제 시스템 상태 검사)
+        timeout-minutes: 3
+        run: |
+          cp -R LidAwake.app /tmp/SelfTest.app
+          swiftc -D SELFTEST main.swift -o /tmp/SelfTest.app/Contents/MacOS/LidAwake
+          /tmp/SelfTest.app/Contents/MacOS/LidAwake
       - name: memory check (대기 상태 footprint, 실제 실행 경로인 open 사용)
         run: |
           open ./LidAwake.app

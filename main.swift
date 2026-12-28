@@ -44,7 +44,7 @@ func alert(_ text: String) {
     a.runModal()
 }
 
-// 메뉴 막대 아이콘: 살짝 열린 덮개 = 잠자기 방지, 닫힌 덮개 = 평소 (icon/make_icon.mjs)
+// 메뉴 막대 아이콘: 살짝 열린 덮개 = 작동 중, 닫힌 덮개 = 꺼짐 (icon/make_icon.mjs)
 // 리소스가 없으면 실행 즉시 종료 → CI 메모리 측정 단계가 실패해서 잡힘
 func menuIcon(_ name: String, _ label: String) -> NSImage {
     let i = NSImage(named: name)!
@@ -53,61 +53,158 @@ func menuIcon(_ name: String, _ label: String) -> NSImage {
     return i
 }
 
+// 우클릭 메뉴에서 고르는 기능 (UserDefaults 키)
+let sleepKey = "preventSleep", displayKey = "preventDisplaySleep"
+
 @MainActor
 final class App: NSObject, NSApplicationDelegate {
     let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-    let awake = menuIcon("LidOpenTemplate", "잠자기 방지 중")
-    let asleep = menuIcon("LidClosedTemplate", "잠자기 허용")
+    let awake = menuIcon("LidOpenTemplate", "작동 중")
+    let asleep = menuIcon("LidClosedTemplate", "꺼짐")
+    let prefs = UserDefaults.standard
+    var displayHold: NSObjectProtocol?  // nil이 아니면 화면 꺼짐·화면 보호기를 막는 중 (앱이 끝나면 macOS가 자동 해제)
 
     func applicationDidFinishLaunching(_ n: Notification) {
+        prefs.register(defaults: [sleepKey: true, displayKey: true])
         item.button?.target = self
         item.button?.action = #selector(clicked)
         item.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
-        show(sleepDisabled())
+        show()
     }
 
     // 정책서 §3: 종료 시 잠자기 방지 해제 (이미 0이어도 무해하므로 상태 조회 없이 바로 실행)
     func applicationWillTerminate(_ n: Notification) {
-        setSleepDisabled(false)
+        _ = setSleepDisabled(false)
     }
 
     @objc func clicked() {
         let e = NSApp.currentEvent
-        if e?.type == .rightMouseUp || e?.modifierFlags.contains(.control) == true {
-            let menu = NSMenu()
-            menu.addItem(withTitle: "종료", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
-            item.menu = menu
-            item.button?.performClick(nil)
-            item.menu = nil
-        } else {
-            toggle()
-        }
+        let right = e?.type == .rightMouseUp || e?.modifierFlags.contains(.control) == true
+        if right || !toggle() { openMenu() }  // 고른 기능이 없으면 켤 것이 없으므로 메뉴를 보여줌
         malloc_zone_pressure_relief(nil, 0)  // 클릭 처리(메뉴·경고창·프로세스)로 늘어난 힙을 즉시 반환
     }
 
-    func toggle() {
-        let target = !sleepDisabled()  // 정책서 §2: 클릭 시점의 실제 값 기준
-        if setSleepDisabled(target).ok { return show(target) }
+    // 하나라도 작동 중이면 모두 끄고, 아니면 고른 기능을 켬. 고른 기능이 없으면 false
+    func toggle() -> Bool {
+        if sleepDisabled() || displayHold != nil {
+            apply(sleep: false, display: false)
+            return true
+        }
+        let sleep = prefs.bool(forKey: sleepKey), display = prefs.bool(forKey: displayKey)
+        if sleep || display { apply(sleep: sleep, display: display) }
+        return sleep || display
+    }
+
+    // 켜는 중 비밀번호 창을 취소하면 아무것도 켜지 않음. 끄는 것은 항상 시도
+    func apply(sleep: Bool, display: Bool) {
+        let ok = sleep == sleepDisabled() || changeSleep(sleep)
+        if !display, let hold = displayHold {
+            ProcessInfo.processInfo.endActivity(hold)
+            displayHold = nil
+        } else if display, ok, displayHold == nil {
+            displayHold = ProcessInfo.processInfo.beginActivity(options: .idleDisplaySleepDisabled, reason: "LidAwake")
+        }
+        show()
+    }
+
+    func changeSleep(_ on: Bool) -> Bool {
+        if setSleepDisabled(on).ok { return true }
         let setup = installSudoersRule()
         if !setup.ok {
             if !setup.out.contains("-128") { alert("권한 설정 실패:\n\(setup.out)") }  // -128 = 사용자가 취소
-            return
+            return false
         }
-        let r = setSleepDisabled(target)
+        let r = setSleepDisabled(on)
         if !r.ok { alert("pmset 실행 실패:\n\(r.out)") }
-        show(r.ok ? target : sleepDisabled())
+        return r.ok
     }
 
-    func show(_ on: Bool) {
+    // 메뉴에서 기능을 고르거나 뺌. 작동 중이면 바로 반영, 꺼져 있으면 다음 클릭부터 적용
+    @objc func choose(_ sender: NSMenuItem) {
+        guard let key = sender.representedObject as? String else { return }
+        let active = sleepDisabled() || displayHold != nil
+        prefs.set(!prefs.bool(forKey: key), forKey: key)
+        if active { apply(sleep: prefs.bool(forKey: sleepKey), display: prefs.bool(forKey: displayKey)) }
+    }
+
+    func openMenu() {
+        show()
+        item.menu = makeMenu()
+        item.button?.performClick(nil)
+        item.menu = nil
+    }
+
+    func makeMenu() -> NSMenu {
+        let sleep = sleepDisabled(), display = displayHold != nil
+        let menu = NSMenu()
+        // 누를 수 없는 안내 줄. 비활성 항목의 흐린 회색 대신 일반 글자색으로 표시
+        func info(_ text: String, bold: Bool = false, color: NSColor = .labelColor) {
+            let i = NSMenuItem(title: text, action: nil, keyEquivalent: "")
+            i.isEnabled = false
+            i.attributedTitle = NSAttributedString(string: text, attributes: [
+                .font: bold ? NSFont.boldSystemFont(ofSize: 0) : NSFont.menuFont(ofSize: 0), .foregroundColor: color])
+            menu.addItem(i)
+        }
+        func option(_ text: String, _ key: String) {
+            let i = NSMenuItem(title: text, action: #selector(choose), keyEquivalent: "")
+            i.target = self
+            i.representedObject = key
+            i.state = prefs.bool(forKey: key) ? .on : .off
+            menu.addItem(i)
+        }
+        info(sleep || display ? "● 작동 중" : "○ 꺼짐", bold: true)
+        info("절전모드 방지: \(sleep ? "적용 중" : "적용 안 됨")")
+        info("화면 잠금 방지: \(display ? "적용 중" : "적용 안 됨")")
+        menu.addItem(.separator())
+        info("아이콘을 클릭하면 켜고 끌 기능", color: .secondaryLabelColor)
+        option("절전모드 방지 (덮개를 닫아도 유지)", sleepKey)
+        option("화면 잠금 방지 (덮개를 연 동안)", displayKey)
+        menu.addItem(.separator())
+        menu.addItem(withTitle: "종료", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        return menu
+    }
+
+    func show() {
+        let on = sleepDisabled() || displayHold != nil
         item.button?.image = on ? awake : asleep
-        item.button?.toolTip = on ? "잠자기 방지 중 — 덮개를 닫아도 깨어 있음 (클릭: 해제)"
-                                  : "잠자기 허용 — 평소 상태 (클릭: 잠자기 방지)"
+        item.button?.toolTip = on ? "LidAwake 작동 중 (클릭: 끄기, 우클릭: 설정)" : "LidAwake 꺼짐 (클릭: 켜기, 우클릭: 설정)"
     }
 }
+
+#if SELFTEST
+// CI 전용(배포본에는 포함 안 됨): 실제 pmset 값과 화면 꺼짐 방지 등록 여부로 기능 조합을 검사
+@MainActor
+func selfTest(_ a: App) {
+    func check(_ name: String, sleep: Bool, display: Bool) {
+        let held = run("/usr/bin/pmset", ["-g", "assertions"]).out.split(separator: "\n")
+            .contains { $0.contains("pid \(getpid())(") && $0.contains("DisplaySleep") }
+        print("[\(name)]\n" + a.makeMenu().items.map { "  \($0.state == .on ? "✓ " : "")\($0.title)" }.joined(separator: "\n"))
+        precondition(sleepDisabled() == sleep, "\(name): sleep")
+        precondition(held == display, "\(name): display")
+    }
+    func choose(_ key: String) { a.choose(a.makeMenu().items.first { $0.representedObject as? String == key }!) }
+    a.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
+    check("처음", sleep: false, display: false)
+    precondition(a.toggle()); check("둘 다 켬", sleep: true, display: true)
+    choose(displayKey); check("작동 중 화면 해제", sleep: true, display: false)
+    choose(displayKey); check("작동 중 화면 추가", sleep: true, display: true)
+    precondition(a.toggle()); check("끔", sleep: false, display: false)
+    choose(sleepKey); check("꺼진 채 설정만 변경", sleep: false, display: false)
+    precondition(a.toggle()); check("화면만 켬", sleep: false, display: true)
+    choose(displayKey); check("모두 해제", sleep: false, display: false)
+    precondition(!a.toggle()); check("고른 기능 없음", sleep: false, display: false)
+    print("SELFTEST OK")
+}
+#endif
 
 MainActor.assumeIsolated {
     let app = NSApplication.shared
     let delegate = App()
+    #if SELFTEST
+    selfTest(delegate)
+    exit(0)
+    #else
     app.delegate = delegate
     app.run()
+    #endif
 }
