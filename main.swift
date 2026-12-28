@@ -147,30 +147,34 @@ final class App: NSObject, NSApplicationDelegate {
         item.button?.performClick(nil)
         item.menu = nil
         // 메뉴를 한 번 열면 macOS가 메뉴 표시용 메모리 약 6MB를 잡고 돌려주지 않음(실측 9.5MB → 15.4MB)
-        // → 메뉴가 닫히면 자신을 다시 실행해 대기 수준으로 복귀. 절전 방지는 시스템 값이라 그대로 유지됨
+        // → 메뉴가 닫히면 새 프로세스로 다시 띄우고 종료해 대기 수준으로 복귀. 절전 방지는 시스템 값이라 그대로 유지됨
+        // (execv로 같은 프로세스를 갈아 끼우면 메뉴 막대 아이콘이 사라지는 것을 화면 캡처로 확인 → 쓰지 않음)
         // perform(afterDelay:)는 기본 런루프 모드에서만 실행되므로 메뉴·경고창이 떠 있는 동안에는 미뤄짐
         NSObject.cancelPreviousPerformRequests(withTarget: self, selector: #selector(relaunch), object: nil)
         perform(#selector(relaunch), with: nil, afterDelay: 0.5)
     }
 
+    // exit는 applicationWillTerminate를 거치지 않으므로 절전 방지는 풀리지 않음
     @objc func relaunch() {
         guard let path = Bundle.main.executablePath else { return }
-        var argv: [UnsafeMutablePointer<CChar>?] = [strdup(path)]
-        if displayHold != nil { argv.append(strdup(resumeArg)) }
-        argv.append(nil)
-        execv(path, argv)
+        let p = Process()
+        #if OPENRELAUNCH
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+        p.arguments = ["-n", Bundle.main.bundlePath] + (displayHold != nil ? ["--args", resumeArg] : [])
+        #else
+        p.executableURL = URL(fileURLWithPath: path)
+        p.arguments = displayHold != nil ? [resumeArg] : []
+        #endif
+        guard (try? p.run()) != nil else { return }
+        exit(0)
     }
 
     func makeMenu() -> NSMenu {
         let sleep = sleepDisabled(), display = displayHold != nil
         let menu = NSMenu()
-        // 누를 수 없는 안내 줄. 비활성 항목의 흐린 회색 대신 일반 글자색으로 표시
-        func info(_ text: String, bold: Bool = false, color: NSColor = .labelColor) {
-            let i = NSMenuItem(title: text, action: nil, keyEquivalent: "")
-            i.isEnabled = false
-            i.attributedTitle = NSAttributedString(string: text, attributes: [
-                .font: bold ? NSFont.boldSystemFont(ofSize: 0) : NSFont.menuFont(ofSize: 0), .foregroundColor: color])
-            menu.addItem(i)
+        // 누를 수 없는 안내 줄 (macOS 표준대로 회색으로 표시됨. 글자색 지정은 무시되는 것을 화면 캡처로 확인)
+        func info(_ text: String) {
+            menu.addItem(withTitle: text, action: nil, keyEquivalent: "")
         }
         func option(_ text: String, _ key: String) {
             let i = NSMenuItem(title: text, action: #selector(choose), keyEquivalent: "")
@@ -179,11 +183,11 @@ final class App: NSObject, NSApplicationDelegate {
             i.state = prefs.bool(forKey: key) ? .on : .off
             menu.addItem(i)
         }
-        info(sleep || display ? "● 작동 중" : "○ 꺼짐", bold: true)
+        info(sleep || display ? "● 작동 중" : "○ 꺼짐")
         info("절전모드 방지: \(sleep ? "적용 중" : "적용 안 됨")")
         info("화면 잠금 방지: \(display ? "적용 중" : "적용 안 됨")")
         menu.addItem(.separator())
-        info("아이콘을 클릭하면 켜고 끌 기능", color: .secondaryLabelColor)
+        info("아이콘을 클릭하면 켜고 끌 기능")
         option("절전모드 방지 (덮개를 닫아도 유지)", sleepKey)
         option("화면 잠금 방지 (덮개를 연 동안)", displayKey)
         menu.addItem(.separator())
@@ -224,7 +228,7 @@ func selfTest(_ a: App) {
     print("footprint 시작 \(footprintKB()) KB")
     _ = setSleepDisabled(false); print("footprint 프로그램 실행 1회 후 \(footprintKB()) KB")
     _ = a.makeMenu(); print("footprint 메뉴 생성 1회 후 \(footprintKB()) KB")
-    for round in 1...8 {
+    for round in 1...8 { autoreleasepool {  // 런루프 없이 도는 검사라 직접 비워야 누수 여부를 볼 수 있음
         a.prefs.set(true, forKey: sleepKey); a.prefs.set(true, forKey: displayKey)
         check("처음", sleep: false, display: false)
         precondition(a.toggle()); check("둘 다 켬", sleep: true, display: true)
@@ -235,6 +239,7 @@ func selfTest(_ a: App) {
         precondition(a.toggle()); check("화면만 켬", sleep: false, display: true)
         choose(displayKey); check("모두 해제", sleep: false, display: false)
         precondition(!a.toggle()); check("고른 기능 없음", sleep: false, display: false)
+        }
         print("footprint 9개 상황 \(round)회차 후 \(footprintKB()) KB")
     }
     malloc_zone_pressure_relief(nil, 0)
