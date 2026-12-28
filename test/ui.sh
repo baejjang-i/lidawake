@@ -14,6 +14,7 @@ state() { echo "$(pmset -g | awk '/SleepDisabled/ {print $2}') $(pmset -g assert
 fail() { echo "실패: $1"; screencapture -x /tmp/shots/fail.png; pkill -x LidAwake; sudo pmset -a disablesleep 0; exit 1; }
 expect() { [ "$(state)" = "$1" ] || fail "$2: 상태 $(state), 기대 $1"; }
 
+defaults delete com.spear.lidawake 2>/dev/null || true  # 기본 설정(두 기능 모두 선택)에서 시작
 mouse 300 400 move
 open ./LidAwake.app; sleep 10
 p1=$(pid); w1=$(wakeups); sleep 30

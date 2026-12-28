@@ -238,6 +238,7 @@ func selfTest(_ a: App) {
     }
     malloc_zone_pressure_relief(nil, 0)
     print("footprint 힙 반환 후 \(footprintKB()) KB")
+    a.prefs.removeObject(forKey: sleepKey); a.prefs.removeObject(forKey: displayKey)  // 검사가 바꾼 설정을 남기지 않음
     print("SELFTEST OK")
 }
 #endif
