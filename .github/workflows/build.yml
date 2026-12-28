@@ -20,13 +20,15 @@ jobs:
           cp -R LidAwake.app /tmp/SelfTest.app
           swiftc -D SELFTEST main.swift -o /tmp/SelfTest.app/Contents/MacOS/LidAwake
           /tmp/SelfTest.app/Contents/MacOS/LidAwake
-      - name: memory check (대기 상태 footprint, 실제 실행 경로인 open 사용)
-        run: |
-          open ./LidAwake.app
-          sleep 5
-          pid=$(pgrep -x LidAwake)
-          sudo footprint $pid | grep -i footprint
-          pkill -x LidAwake
+      - name: ui test (실제 클릭으로 메모리·CPU 깨움·기능 유지 검사)
+        timeout-minutes: 4
+        run: sh test/ui.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: screenshots
+          path: /tmp/shots
+          if-no-files-found: ignore
       - uses: actions/upload-artifact@v4
         with:
           name: LidAwake
