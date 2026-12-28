@@ -198,7 +198,9 @@ final class App: NSObject, NSApplicationDelegate {
     func show() {
         let on = sleepDisabled() || displayHold != nil
         item.button?.image = on ? awake : asleep
+        #if !NOTOOLTIP
         item.button?.toolTip = on ? "LidAwake 작동 중 (클릭: 끄기, 우클릭: 설정)" : "LidAwake 꺼짐 (클릭: 켜기, 우클릭: 설정)"
+        #endif
     }
 }
 
