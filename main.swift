@@ -79,9 +79,6 @@ final class App: NSObject, NSApplicationDelegate {
         item.button?.action = #selector(clicked)
         item.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
         show()
-        #if LAUNCHRELIEF
-        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { malloc_zone_pressure_relief(nil, 0) }
-        #endif
     }
 
     // 정책서 §3: 종료 시 잠자기 방지 해제 (이미 0이어도 무해하므로 상태 조회 없이 바로 실행)
@@ -205,17 +202,23 @@ func selfTest(_ a: App) {
     }
     func choose(_ key: String) { a.choose(a.makeMenu().items.first { $0.representedObject as? String == key }!) }
     a.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
+    // 사용 후 메모리가 어디서 얼마나 늘고, 반복해도 계속 느는지(누수) 확인
     print("footprint 시작 \(footprintKB()) KB")
-    check("처음", sleep: false, display: false)
-    precondition(a.toggle()); check("둘 다 켬", sleep: true, display: true)
-    choose(displayKey); check("작동 중 화면 해제", sleep: true, display: false)
-    choose(displayKey); check("작동 중 화면 추가", sleep: true, display: true)
-    precondition(a.toggle()); check("끔", sleep: false, display: false)
-    choose(sleepKey); check("꺼진 채 설정만 변경", sleep: false, display: false)
-    precondition(a.toggle()); check("화면만 켬", sleep: false, display: true)
-    choose(displayKey); check("모두 해제", sleep: false, display: false)
-    precondition(!a.toggle()); check("고른 기능 없음", sleep: false, display: false)
-    print("footprint 9개 상황 후 \(footprintKB()) KB")
+    _ = setSleepDisabled(false); print("footprint 프로그램 실행 1회 후 \(footprintKB()) KB")
+    _ = a.makeMenu(); print("footprint 메뉴 생성 1회 후 \(footprintKB()) KB")
+    for round in 1...3 {
+        a.prefs.set(true, forKey: sleepKey); a.prefs.set(true, forKey: displayKey)
+        check("처음", sleep: false, display: false)
+        precondition(a.toggle()); check("둘 다 켬", sleep: true, display: true)
+        choose(displayKey); check("작동 중 화면 해제", sleep: true, display: false)
+        choose(displayKey); check("작동 중 화면 추가", sleep: true, display: true)
+        precondition(a.toggle()); check("끔", sleep: false, display: false)
+        choose(sleepKey); check("꺼진 채 설정만 변경", sleep: false, display: false)
+        precondition(a.toggle()); check("화면만 켬", sleep: false, display: true)
+        choose(displayKey); check("모두 해제", sleep: false, display: false)
+        precondition(!a.toggle()); check("고른 기능 없음", sleep: false, display: false)
+        print("footprint 9개 상황 \(round)회차 후 \(footprintKB()) KB")
+    }
     malloc_zone_pressure_relief(nil, 0)
     print("footprint 힙 반환 후 \(footprintKB()) KB")
     print("SELFTEST OK")
